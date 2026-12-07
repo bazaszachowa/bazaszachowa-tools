@@ -184,7 +184,7 @@ def pzszach_extract_pgns(tour_id: int | str) -> str:
 
 
 def chessmanager_scrap_pgns(link: str) -> str:
-    time.sleep(2)
+    time.sleep(5)
     res = session.get(
         link,
         timeout=20,
