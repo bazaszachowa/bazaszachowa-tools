@@ -65,5 +65,4 @@ jobs:
           cppcheck \
             --enable=warning,style,performance,portability \
             --error-exitcode=1 \
-            cpp/src \
-            -i cpp/chess-library
+            cpp/src

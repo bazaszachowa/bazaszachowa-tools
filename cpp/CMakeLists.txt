@@ -74,10 +74,16 @@ add_executable(lichess_classify ${SOURCE_DIR}/lichess_classify.cpp)
 add_executable(remote2pgn ${SOURCE_DIR}/remote2pgn.cpp)
 add_executable(prepare_pgn ${SOURCE_DIR}/prepare_pgn.cpp)
 add_executable(extract_positions ${SOURCE_DIR}/extract_positions/main.cpp)
+add_executable(extract_positions_with_fen ${SOURCE_DIR}/extract_positions_with_fen/main.cpp)
 
 target_link_libraries(lichess_classify PRIVATE ${MYSQL_LIB} pthread)
 target_link_libraries(remote2pgn PRIVATE ${MYSQL_LIB} pthread)
 target_link_libraries(extract_positions PRIVATE
+    ${MYSQL_LIB}
+    SQLite::SQLite3
+    Threads::Threads
+)
+target_link_libraries(extract_positions_with_fen PRIVATE
     ${MYSQL_LIB}
     SQLite::SQLite3
     Threads::Threads
@@ -88,4 +94,10 @@ target_sources(extract_positions PRIVATE
     ${SOURCE_DIR}/extract_positions/sqlite/SQLiteDatabase.cpp
     ${SOURCE_DIR}/extract_positions/mysql/MySQLGameReader.cpp
     ${SOURCE_DIR}/extract_positions/processing/GameProcessor.cpp
+)
+target_sources(extract_positions_with_fen PRIVATE
+    ${SOURCE_DIR}/extract_positions_with_fen/main.cpp
+    ${SOURCE_DIR}/extract_positions_with_fen/sqlite/SQLiteDatabase.cpp
+    ${SOURCE_DIR}/extract_positions_with_fen/mysql/MySQLGameReader.cpp
+    ${SOURCE_DIR}/extract_positions_with_fen/processing/GameProcessor.cpp
 )
