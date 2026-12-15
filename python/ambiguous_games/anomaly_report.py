@@ -59,6 +59,19 @@ def save_csv(frame: pd.DataFrame, path: Path) -> None:
     frame.to_csv(path, index=False, encoding="utf-8")
 
 
+def save_parquet(frame: pd.DataFrame, path: Path) -> None:
+    table = pa.Table.from_pandas(
+        frame,
+        preserve_index=False,
+    )
+
+    pq.write_table(
+        table,
+        path,
+        compression="zstd",
+    )
+
+
 def load_results(input_dir: Path) -> pd.DataFrame:
     path = input_dir / "game_anomaly_scores.parquet"
 
@@ -86,6 +99,55 @@ def load_results(input_dir: Path) -> pd.DataFrame:
     frame["is_anomaly"] = frame["is_anomaly"].astype(bool)
 
     return frame
+
+
+def validate_elo_ranges(
+    white_elo_min: int | None,
+    white_elo_max: int | None,
+    black_elo_min: int | None,
+    black_elo_max: int | None,
+) -> None:
+    ranges = (
+        ("białych", white_elo_min, white_elo_max),
+        ("czarnych", black_elo_min, black_elo_max),
+    )
+
+    for name, minimum, maximum in ranges:
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError(
+                f"Minimalny ranking {name} nie może być większy od maksymalnego."
+            )
+
+
+def filter_by_elo(
+    frame: pd.DataFrame,
+    white_elo_min: int | None = None,
+    white_elo_max: int | None = None,
+    black_elo_min: int | None = None,
+    black_elo_max: int | None = None,
+) -> pd.DataFrame:
+    validate_elo_ranges(
+        white_elo_min,
+        white_elo_max,
+        black_elo_min,
+        black_elo_max,
+    )
+
+    mask = pd.Series(True, index=frame.index)
+
+    if white_elo_min is not None:
+        mask &= frame["white_elo"] >= white_elo_min
+
+    if white_elo_max is not None:
+        mask &= frame["white_elo"] <= white_elo_max
+
+    if black_elo_min is not None:
+        mask &= frame["black_elo"] >= black_elo_min
+
+    if black_elo_max is not None:
+        mask &= frame["black_elo"] <= black_elo_max
+
+    return frame.loc[mask].copy()
 
 
 def create_summary(frame: pd.DataFrame) -> pd.DataFrame:
@@ -229,7 +291,6 @@ def create_top_games(
     )
 
 
-
 def create_anomaly_only_report(
     frame: pd.DataFrame,
 ) -> pd.DataFrame:
@@ -243,33 +304,55 @@ def create_anomaly_only_report(
     )
 
 
-def save_parquet(frame: pd.DataFrame, path: Path) -> None:
-    table = pa.Table.from_pandas(
-        frame,
-        preserve_index=False,
-    )
-
-    pq.write_table(
-        table,
-        path,
-        compression="zstd",
-    )
-
-
 def generate_report(
     input_dir: Path,
     output_dir: Path,
     top_limit: int,
+    white_elo_min: int | None = None,
+    white_elo_max: int | None = None,
+    black_elo_min: int | None = None,
+    black_elo_max: int | None = None,
 ) -> None:
     if top_limit <= 0:
         raise ValueError("top-limit musi być większy od zera.")
 
+    validate_elo_ranges(
+        white_elo_min,
+        white_elo_max,
+        black_elo_min,
+        black_elo_max,
+    )
+
     output_dir.mkdir(parents=True, exist_ok=True)
 
     LOG.info("Wczytywanie wyników modelu.")
-    frame = load_results(input_dir)
+    original_frame = load_results(input_dir)
 
-    LOG.info("Liczba partii: %s", f"{len(frame):,}")
+    LOG.info(
+        "Liczba wszystkich partii przed filtrowaniem: %s",
+        f"{len(original_frame):,}",
+    )
+
+    frame = filter_by_elo(
+        original_frame,
+        white_elo_min=white_elo_min,
+        white_elo_max=white_elo_max,
+        black_elo_min=black_elo_min,
+        black_elo_max=black_elo_max,
+    )
+
+    LOG.info(
+        "Liczba partii po filtrowaniu: %s",
+        f"{len(frame):,}",
+    )
+
+    if frame.empty:
+        raise ValueError("Brak partii spełniających podane kryteria Elo.")
+
+    LOG.info(
+        "Liczba anomalii w przefiltrowanym zbiorze: %s",
+        f"{int(frame['is_anomaly'].sum()):,}",
+    )
 
     reports = {
         "summary.csv": create_summary(frame),
@@ -290,7 +373,6 @@ def generate_report(
     save_csv(top_games, output_dir / "top_anomalies.csv")
 
     LOG.info("Zapisano: %s", top_path)
-
 
     anomalies = create_anomaly_only_report(frame)
 
@@ -340,6 +422,34 @@ def main() -> None:
         help="Liczba najlepszych anomalii do wyeksportowania.",
     )
 
+    parser.add_argument(
+        "--white-elo-min",
+        type=int,
+        default=None,
+        help="Minimalny ranking białych.",
+    )
+
+    parser.add_argument(
+        "--white-elo-max",
+        type=int,
+        default=None,
+        help="Maksymalny ranking białych.",
+    )
+
+    parser.add_argument(
+        "--black-elo-min",
+        type=int,
+        default=None,
+        help="Minimalny ranking czarnych.",
+    )
+
+    parser.add_argument(
+        "--black-elo-max",
+        type=int,
+        default=None,
+        help="Maksymalny ranking czarnych.",
+    )
+
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -348,9 +458,13 @@ def main() -> None:
     )
 
     generate_report(
-        args.input_dir,
-        args.output_dir,
-        args.top,
+        input_dir=args.input_dir,
+        output_dir=args.output_dir,
+        top_limit=args.top,
+        white_elo_min=args.white_elo_min,
+        white_elo_max=args.white_elo_max,
+        black_elo_min=args.black_elo_min,
+        black_elo_max=args.black_elo_max,
     )
 
 
