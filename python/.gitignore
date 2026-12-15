@@ -6,3 +6,6 @@ players_names/correct_poland.sql
 .venv/
 __pycache__/
 /bazaszachowa_tools.egg-info/
+data/
+lichess_db_eval.jsonl.zst
+lichess_*.duckdb
