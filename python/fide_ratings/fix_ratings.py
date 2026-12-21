@@ -1,5 +1,6 @@
 import argparse
 from datetime import date
+from typing import cast
 
 import mysql.connector
 from dateutil.relativedelta import relativedelta
@@ -12,6 +13,8 @@ TEMP_TABLE = "tmp_fide_rating_history"
 CREATE_TEMP_TABLE = f"""
 CREATE TEMPORARY TABLE  IF NOT EXISTS {TEMP_TABLE} (
     fideid INTEGER PRIMARY KEY,
+    first_year INTEGER,
+    first_month INTEGER,
 
     current_std INTEGER,
     current_rapid INTEGER,
@@ -107,6 +110,42 @@ REMOVE_INCORRECT_ALL_BLACK = INCORRECT_ELO_TEMPLATE.format(
     color="Black", tmp_table=TEMP_TABLE, table="all"
 )
 
+REMOVE_PRE_FIRST_RATING_TEMPLATE = """
+UPDATE {table}_games AS g
+JOIN {table}_players AS p
+    ON g.{color}ID = p.id
+JOIN (
+    SELECT
+        fp.name,
+        MIN(tmp.first_year) AS first_year,
+        MIN(tmp.first_year * 100 + tmp.first_month) AS first_rating_period
+    FROM fide_players AS fp
+    JOIN {tmp_table} AS tmp
+        ON tmp.fideid = fp.fideid
+    WHERE tmp.first_year IS NOT NULL
+    GROUP BY fp.name
+) AS first_ratings
+    ON first_ratings.name = p.fullname
+SET g.{color}Elo = NULL
+WHERE
+    g.Year BETWEEN 2000 AND first_ratings.first_year
+    AND (
+        g.Year * 100 + g.Month
+    ) < first_ratings.first_rating_period
+"""
+REMOVE_PRE_FIRST_POLAND_WHITE = REMOVE_PRE_FIRST_RATING_TEMPLATE.format(
+    color="White", tmp_table=TEMP_TABLE, table="poland"
+)
+REMOVE_PRE_FIRST_POLAND_BLACK = REMOVE_PRE_FIRST_RATING_TEMPLATE.format(
+    color="Black", tmp_table=TEMP_TABLE, table="poland"
+)
+REMOVE_PRE_FIRST_ALL_WHITE = REMOVE_PRE_FIRST_RATING_TEMPLATE.format(
+    color="White", tmp_table=TEMP_TABLE, table="all"
+)
+REMOVE_PRE_FIRST_ALL_BLACK = REMOVE_PRE_FIRST_RATING_TEMPLATE.format(
+    color="Black", tmp_table=TEMP_TABLE, table="all"
+)
+
 
 def build_rating_history(database: Database) -> dict[str, int]:
     sqlite_conn = database.connect()
@@ -114,6 +153,8 @@ def build_rating_history(database: Database) -> dict[str, int]:
 
     sqlite_curs = sqlite_conn.cursor()
     mysql_curs = mysql_conn.cursor()
+    pre_first_all_updated = 0
+    pre_first_poland_updated = 0
     all_updated = 0
     poland_updated = 0
 
@@ -130,6 +171,51 @@ def build_rating_history(database: Database) -> dict[str, int]:
             date(int(row["rating_year"]), int(row["rating_month"]), 1)
             for row in periods
         ]
+
+        sqlite_curs.execute("""
+            SELECT
+                fide_id,
+                MIN(rating_year * 100 + rating_month) AS first_period
+            FROM fide_ratings
+            GROUP BY fide_id
+        """)
+
+        first_periods = sqlite_curs.fetchall()
+
+        mysql_curs.executemany(
+            f"""
+            INSERT INTO {TEMP_TABLE} (
+                fideid,
+                first_year,
+                first_month
+            )
+            VALUES (%s, %s, %s)
+            ON DUPLICATE KEY UPDATE
+                first_year = VALUES(first_year),
+                first_month = VALUES(first_month)
+            """,
+            [
+                (
+                    row["fide_id"],
+                    row["first_period"] // 100,
+                    row["first_period"] % 100,
+                )
+                for row in first_periods
+            ],
+        )
+
+        for query, category in (
+            (REMOVE_PRE_FIRST_POLAND_WHITE, "poland"),
+            (REMOVE_PRE_FIRST_POLAND_BLACK, "poland"),
+            (REMOVE_PRE_FIRST_ALL_WHITE, "all"),
+            (REMOVE_PRE_FIRST_ALL_BLACK, "all"),
+        ):
+            mysql_curs.execute(query)
+            if category == "poland":
+                pre_first_poland_updated += mysql_curs.rowcount
+            else:
+                pre_first_all_updated += mysql_curs.rowcount
+        mysql_conn.commit()
 
         for i, start_date in enumerate(rating_dates):
             next_date = (
@@ -200,27 +286,20 @@ def build_rating_history(database: Database) -> dict[str, int]:
 
                 current_date = start_date
                 while current_date < next_date:
-                    mysql_curs.execute(
-                        REMOVE_INCORRECT_POLAND_WHITE,
-                        (current_date.year, current_date.month),
-                    )
-                    poland_updated += mysql_curs.rowcount
-                    mysql_curs.execute(
-                        REMOVE_INCORRECT_POLAND_BLACK,
-                        (current_date.year, current_date.month),
-                    )
-                    poland_updated += mysql_curs.rowcount
+                    for query, category in (
+                        (REMOVE_INCORRECT_POLAND_WHITE, "poland"),
+                        (REMOVE_INCORRECT_POLAND_BLACK, "poland"),
+                        (REMOVE_INCORRECT_ALL_WHITE, "all"),
+                        (REMOVE_INCORRECT_ALL_BLACK, "all"),
+                    ):
+                        mysql_curs.execute(
+                            query, (current_date.year, current_date.month)
+                        )
 
-                    mysql_curs.execute(
-                        REMOVE_INCORRECT_ALL_WHITE,
-                        (current_date.year, current_date.month),
-                    )
-                    all_updated += mysql_curs.rowcount
-                    mysql_curs.execute(
-                        REMOVE_INCORRECT_ALL_BLACK,
-                        (current_date.year, current_date.month),
-                    )
-                    all_updated += mysql_curs.rowcount
+                        if category == "poland":
+                            poland_updated += mysql_curs.rowcount
+                        else:
+                            all_updated += mysql_curs.rowcount
 
                     current_date += relativedelta(months=+1)
 
@@ -230,6 +309,8 @@ def build_rating_history(database: Database) -> dict[str, int]:
         count_row = mysql_curs.fetchone()
         if not count_row or len(count_row) != 1:
             raise Exception("Incorrect count length")
+
+        count_row = cast(list[int], count_row)
 
         player_count = count_row[0]
         if not isinstance(player_count, int):
@@ -241,7 +322,9 @@ def build_rating_history(database: Database) -> dict[str, int]:
         return {
             "periods_processed": len(periods),
             "players": player_count,
+            "pre_first_all_updated": pre_first_all_updated,
             "all_updated": all_updated,
+            "pre_first_poland_updated": pre_first_poland_updated,
             "poland_updated": poland_updated,
         }
 
@@ -273,8 +356,10 @@ def main() -> None:
     print("\n========== HISTORIA RANKINGÓW ==========")
     print(f"Przetworzone okresy: {summary['periods_processed']}")
     print(f"Liczba zawodników:   {summary['players']}")
-    print(f"Zaktualiowanych all:   {summary['all_updated']}")
-    print(f"Zaktualiowanych poland:   {summary['poland_updated']}")
+    print(f"Usunięto rankingi all:       {summary['pre_first_all_updated']}")
+    print(f"Poprawiono rankingi all:     {summary['all_updated']}")
+    print(f"Usunięto rankingi poland:    {summary['pre_first_poland_updated']}")
+    print(f"Poprawiono rankingi poland:  {summary['poland_updated']}")
     print(
         f"\nTabela {TEMP_TABLE} jest tabelą TEMP MySQL "
         "i znika po zamknięciu połączenia."
