@@ -104,7 +104,7 @@ def scrap_tournament(event_id: int | str) -> None:
 
 
 def scrap_country_period(federation: str, period: str) -> None:
-    period_date = date.fromisoformat(period)
+    period_date = today if period == "current" else date.fromisoformat(period)
 
     if period_date < two_months_ago:
         return
@@ -157,6 +157,7 @@ def main() -> None:
     for federation in federations:
         logging.info(federation)
         periods = get_periods(federation)
+        periods.insert(0, "current")
         for period in periods:
             try:
                 scrap_country_period(federation, period)
