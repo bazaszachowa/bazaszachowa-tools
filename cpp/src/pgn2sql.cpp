@@ -32,6 +32,17 @@ public:
     board.setFen(constants::STARTPOS);
     movesStream.str("");
     movesStream.clear();
+    event = "?";
+    site = "?";
+    year.reset();
+    month.reset();
+    day.reset();
+    round = "?";
+    white = "N, N";
+    black = "N, N";
+    whiteElo.reset();
+    blackElo.reset();
+    result = "*";
   }
 
   void header(string_view key, string_view value) override {
