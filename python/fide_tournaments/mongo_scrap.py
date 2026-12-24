@@ -26,7 +26,7 @@ coll = db[MONGO_COLLECTION]
 
 today = date.today()
 first_day_of_month = date.today().replace(day=1)
-two_months_ago = today - relativedelta(months=2)
+two_months_ago = first_day_of_month - relativedelta(months=2)
 
 EVENT_RE = re.compile(r"/report\.phtml\?event=(\d+)")
 
