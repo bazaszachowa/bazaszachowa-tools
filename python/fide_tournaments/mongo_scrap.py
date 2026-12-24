@@ -24,7 +24,8 @@ client: MongoClient[Mapping[str, Any]] = MongoClient(MONGO_URI)
 db = client[settings.SETTINGS["mongo"]["database"]]
 coll = db[MONGO_COLLECTION]
 
-today = date.today().replace(day=1)
+today = date.today()
+first_day_of_month = date.today().replace(day=1)
 two_months_ago = today - relativedelta(months=2)
 
 EVENT_RE = re.compile(r"/report\.phtml\?event=(\d+)")
@@ -104,7 +105,9 @@ def scrap_tournament(event_id: int | str) -> None:
 
 
 def scrap_country_period(federation: str, period: str) -> None:
-    period_date = today if period == "current" else date.fromisoformat(period)
+    period_date = (
+        first_day_of_month if period == "current" else date.fromisoformat(period)
+    )
 
     if period_date < two_months_ago:
         return
@@ -142,13 +145,18 @@ def scrap_country_period(federation: str, period: str) -> None:
                 ]
             )
         )
-        if start_date and event_id not in IMPORTED_TOURNAMENTS:
+        if (
+            start_date
+            and start_date.date() <= today
+            and event_id not in IMPORTED_TOURNAMENTS
+        ):
             coll.update_one(
                 {"_id": int(event_id)},
                 {"$set": {"country": federation, "name": event, "start": start_date}},
                 upsert=True,
             )
-            time.sleep(0.1)
+            scrap_tournament(event_id)
+            time.sleep(0.2)
 
 
 def main() -> None:
@@ -164,6 +172,7 @@ def main() -> None:
             except Exception as e:
                 print(f"Error scrapping {federation}, {period}: {e}")
     coll.delete_many({"players": {"$exists": True, "$size": 0}})
+    coll.delete_many({"players": {"$exists": False}})
 
 
 if __name__ == "__main__":
